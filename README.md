@@ -6,74 +6,91 @@
 
 ## Türkçe
 
-Windows bilgisayarınızdan **Android tabletinizi** (Samsung Galaxy Tab S6 Lite SM-P610 vb.) tek klavye ve fareyle yönetmenizi sağlayan, `scrcpy` **UHID** tabanlı hafif yazılım KVM aracı.
+Tek bir klavye ve fareyle **Windows PC**, **Android cihazlar** (`scrcpy` UHID) ve aynı yerel ağdaki **diğer Windows / Linux bilgisayarları** tek tuşla (**Sol `Alt`**) yönetmenizi sağlayan hafif yazılım KVM aracı.
 
 ### Özellikler
-- **Ekran yansıtmadan düşük gecikmeli kontrol:** `scrcpy --no-video --no-audio --keyboard=uhid --mouse=uhid` ile tablette doğrudan sanal donanım klavye ve faresi oluşturur.
-- **Tek tuşla geçiş (`Sol Alt`):** **Sol `Alt`** tuşuna tek başına basıp bırakarak PC ⇄ Tablet arasında anında geçiş yapar. `Alt+Tab`, `Alt+F4` ve Türkçe karakterler için `AltGr` (`Sağ Alt`) normal çalışmaya devam eder.
-- **Görsel Ekran Düzeni Arayüzü (`start_gui.bat`):**
-  - Tableti fareyle sürükleyip PC ekranının **sağ, sol, üst veya alt** kenarına konumlandırabilirsiniz.
-  - Köşelere (Üst/Alt veya Sol/Sağ) ve ortaya yaklaştığında **manyetik hizalama (snap)** yapar.
-  - PC ve Tablet çözünürlüklerini arayüzden manuel girebilir veya **Otomatik Algıla** ile okuyabilirsiniz.
-  - İsteğe bağlı **Kenardan Otomatik Geçiş** (varsayılan kapalı): Açıldığında yalnızca eşleşen kenar çizgisinden çift yönlü yan monitör gibi geçiş yapabilirsiniz (Win32 Raw Input destekli).
-- **Gizli Pencere (Stealth Mod):** `scrcpy` penceresini çerçevesiz ve şeffaf olarak çalıştırıp PC'ye dönüldüğünde otomatik küçültür.
-- **Çoklu Bağlantı Desteği:** USB ADB, aynı ağda Kablosuz ADB (Wi-Fi) ve USB Debugging gerektirmeyen USB OTG modu.
+- **Tek Tuşla Geçiş (`Sol Alt`):** **Sol `Alt`** tuşuna tek başına basıp bırakarak `PC → Cihaz 1 → Cihaz 2 → PC` arasında anında geçiş yapar (`Alt+Tab`, `Alt+F4` ve `AltGr` normal çalışır). Acil çıkış: **`Ctrl + Alt + Esc`**.
+- **Android Desteği:** `scrcpy` UHID modu ile USB ADB, Wi-Fi ADB veya USB OTG üzerinden sanal fiziksel klavye ve fare. Ortak ağda **ADB mDNS** ve **Yardımcı APK** (`UDP 24801`) ile otomatik keşif ve 6 haneli kodla hızlı eşleştirme.
+- **Windows & Linux LAN Desteği:** Karşı bilgisayarda çalışan sıfır bağımlılıklı **`remote_agent.py`** ile **HMAC-SHA256 PIN doğrulamalı** TCP bağlantısı (Windows: `SendInput`, Linux: X11 ve Wayland uyumlu `/dev/uinput`).
+- **Gizli Pencere Modu:** Android `scrcpy` penceresi çerçevesiz ve şeffaf çalışır, PC'ye dönünce otomatik küçülür.
 
 ### Gereksinimler
-- **Windows 10 / 11**
-- **Python 3.10+** (ek paket gerekmez, yalnızca standart kütüphane + `tkinter`)
-- **scrcpy** (`winget install Genymobile.scrcpy` — dahili `adb` ile gelir)
+- **Ana PC:** Windows 10 / 11 ve Python 3.10+ (ek `pip` paketi gerekmez)
+- **Android için:** `scrcpy` (`winget install Genymobile.scrcpy`, dahili `adb` içerir)
+- **Diğer Windows / Linux PC için:** Yalnızca Python 3
 
-### Tablet Hazırlığı (Android)
-1. **Ayarlar → Tablet hakkında → Yazılım bilgileri → Yapım numarası** üzerine 7 kez dokunarak Geliştirici Seçeneklerini açın.
-2. **USB için:** **Geliştirici seçenekleri → USB hata ayıklama** seçeneğini açın, tableti USB ile bağlayıp izni onaylayın. *(USB Hata Ayıklama açmadan `start_otg.bat` da kullanabilirsiniz.)*
-3. **Aynı ağda Wi-Fi için:** **Geliştirici seçenekleri → Kablosuz hata ayıklama** seçeneğini açın.
+### Kurulum ve Kullanım
 
-### Kullanım
-- **Arayüz ile başlatma (Önerilen):** `start_gui.bat` dosyasına çift tıklayın.
-- **USB ADB:** `start_usb.bat`
-- **Aynı ağda Wi-Fi ADB (kablosuz):** `start_wifi_lan.bat` *(ilk seferde `pair` yazarak eşleştirebilirsiniz; son IP otomatik hatırlanır)*
-- **USB'den Wi-Fi'a otomatik geçiş:** `start_wifi.bat`
-- **USB OTG (ADB gerekmez):** `start_otg.bat`
-- **Türkçe Q fiziksel klavye ayarı (1 kez):** Arayüzdeki **Türkçe Klavye Ayarı** butonunu kullanın veya terminalde:
-  ```powershell
-  python kvm_control.py --keyboard-layout
-  ```
+#### 1. Ana Bilgisayarda Başlatma
+1. `start_gui.bat` dosyasına çift tıklayın.
+2. **+ Android** veya **+ Win/Linux (LAN)** ile cihaz ekleyin.
+3. **▶ KVM'i Başlat** butonuna basın ve **Sol `Alt`** ile cihazlar arasında geçiş yapın.
+
+#### 2. Android Cihaz Ekleme (Ortak Ağ)
+1. GitHub **Releases** sayfasından `mpc-helper.apk` dosyasını indirip Android cihaza kurun *(veya `.\android_helper\build_apk.ps1` ile kendiniz derleyin)*.
+2. Uygulamada **"1. Kablosuz Hata Ayıklamayı Aç"** butonuna dokunup Kablosuz Hata Ayıklamayı aktif edin.
+3. Ana PC'deki arayüzde **Ağda Ara** butonuna basın:
+   - İlk eşleştirmede cihazda *"Eşleştirme kodu ile cihaz eşleştir"* ekranını açın, PC'de **Kod ile Eşleştir** deyip sadece **6 haneli kodu** girin.
+   - Ardından **Seç ve Wi-Fi IP'ye Yaz** deyip **▶ KVM'i Başlat** ile bağlanın.
+4. *(İsteğe bağlı — USB)*: USB Hata Ayıklama açıkken `start_usb.bat` veya USB Hata Ayıklama olmadan `start_otg.bat` kullanabilirsiniz.
+5. *(İlk seferde 1 kez)*: Fiziksel klavye düzeni için arayüzdeki **TR Klavye** butonunu kullanın.
+
+#### 3. Aynı Ağdaki Başka Bir Windows / Linux PC Ekleme
+1. Karşı bilgisayara `remote_agent.py` ve `lan_protocol.py` dosyalarını kopyalayın.
+2. Ajanı başlatın:
+   - **Windows:** `start_agent.bat` (veya `python remote_agent.py --pin 1234 --port 24800`)
+   - **Linux:** `./start_agent.sh` (veya `python3 remote_agent.py --pin 1234 --port 24800`)
+   - *Linux `/dev/uinput` izni (tek seferlik):*
+     ```bash
+     sudo usermod -aG input $USER
+     echo 'KERNEL=="uinput", GROUP="input", MODE="0660"' | sudo tee /etc/udev/rules.d/99-uinput.rules
+     sudo udevadm control --reload-rules && sudo udevadm trigger
+     ```
+     *(Oturumu yeniden açın veya geçici olarak `sudo python3 remote_agent.py` kullanın.)*
+3. Ekranda çıkan `IP:24800` ve PIN bilgisini ana PC arayüzüne girip **Bağlantıyı Test Et** deyin.
 
 ---
 
 ## English
 
-A lightweight Windows-to-Android software KVM tool powered by `scrcpy` **UHID**, allowing you to control an Android tablet (e.g. Samsung Galaxy Tab S6 Lite SM-P610) and your Windows PC with a single keyboard and mouse.
+A lightweight software KVM to control your **Windows PC**, **Android devices** (`scrcpy` UHID), and **other Windows / Linux PCs** on the same LAN with a single keyboard and mouse using a single-key **`Left Alt`** toggle.
 
 ### Features
-- **Zero-mirroring, low-latency input:** Uses `scrcpy --no-video --no-audio --keyboard=uhid --mouse=uhid` to register a virtual physical HID keyboard and mouse directly in Android's kernel.
-- **Single-key toggle (`Left Alt`):** Tap **Left `Alt`** by itself to switch instantly between PC ⇄ Tablet. `Alt+Tab`, `Alt+F4`, and `Right Alt` (`AltGr`) continue working normally.
-- **Visual Display Arrangement GUI (`start_gui.bat`):**
-  - Drag the tablet around the PC screen to place it on the **right, left, top, or bottom** edge.
-  - **Magnetic snap alignment** to flush corners (Top/Bottom or Left/Right) and center.
-  - Edit **PC and Tablet resolutions** directly in the UI or click **Auto-Detect** (reads Windows display size and `adb shell wm size`).
-  - Optional **Auto Edge Switch** (disabled by default): When enabled, moving the mouse across the overlapping edge switches seamlessly both ways (using Win32 Raw Input for Tablet → PC return).
-- **Stealth Window Mode:** Runs the `scrcpy` capture window borderless and near-invisible, auto-minimizing when you return to Windows.
-- **Flexible Connectivity:** USB ADB, same-network Wireless ADB (Wi-Fi), and USB OTG (no USB Debugging required).
+- **Single-Key Switching (`Left Alt`):** Tap **Left `Alt`** solo to cycle across `PC → Device 1 → Device 2 → PC` (`Alt+Tab`, `Alt+F4`, and `AltGr` remain unaffected). Emergency release: **`Ctrl + Alt + Esc`**.
+- **Android Support:** Virtual physical keyboard & mouse via `scrcpy` UHID over USB ADB, Wi-Fi ADB, or USB OTG. Fast same-network discovery via **ADB mDNS** + **Helper APK** (`UDP 24801`) with 6-digit code pairing.
+- **Windows & Linux LAN Support:** Zero-dependency **`remote_agent.py`** with **HMAC-SHA256 PIN authentication** over TCP (Windows: `SendInput`, Linux: `/dev/uinput` for both X11 and Wayland).
+- **Stealth Window Mode:** Borderless, near-invisible `scrcpy` window that auto-minimizes on PC return.
 
 ### Requirements
-- **Windows 10 / 11**
-- **Python 3.10+** (stdlib + `tkinter` only, no `pip` dependencies)
-- **scrcpy** (`winget install Genymobile.scrcpy`, includes `adb`)
+- **Host PC:** Windows 10 / 11 and Python 3.10+ (stdlib + `tkinter` only)
+- **For Android:** `scrcpy` (`winget install Genymobile.scrcpy`, bundles `adb`)
+- **For Windows / Linux targets:** Python 3 only
 
-### Tablet Setup (Android)
-1. Enable Developer Options: **Settings → About tablet → Software information → tap Build number 7 times**.
-2. **For USB:** Enable **USB debugging**, connect via USB, and approve the authorization prompt. *(Or use `start_otg.bat` without USB debugging.)*
-3. **For same-network Wi-Fi:** Enable **Wireless debugging** under Developer Options.
+### Setup & Usage
 
-### Usage
-- **Launch GUI (Recommended):** Double-click `start_gui.bat`.
-- **USB ADB:** `start_usb.bat`
-- **Same-network Wi-Fi ADB (cable-free):** `start_wifi_lan.bat` *(type `pair` on first run to pair; last target is remembered locally)*
-- **USB → Wi-Fi auto switch:** `start_wifi.bat`
-- **USB OTG (no ADB):** `start_otg.bat`
-- **Configure physical keyboard layout on Android (one-time):** Click **Türkçe Klavye Ayarı** in the GUI or run:
-  ```powershell
-  python kvm_control.py --keyboard-layout
-  ```
+#### 1. Start on Host PC
+1. Double-click `start_gui.bat`.
+2. Add your targets with **+ Android** or **+ Win/Linux (LAN)**.
+3. Click **▶ KVM'i Başlat** and tap **Left `Alt`** to switch between devices.
+
+#### 2. Add an Android Device (Same Network)
+1. Download and install `mpc-helper.apk` from GitHub **Releases** *(or build locally with `.\android_helper\build_apk.ps1`)*.
+2. Open the app and enable **Wireless debugging** using the shortcut button.
+3. In the Host GUI, click **Ağda Ara**:
+   - On first pairing, open *"Pair device with pairing code"* on Android, click **Kod ile Eşleştir** on PC, and enter only the **6-digit code**.
+   - Click **Seç ve Wi-Fi IP'ye Yaz**, then **▶ KVM'i Başlat**.
+4. *(Optional — USB)*: Use `start_usb.bat` (USB debugging) or `start_otg.bat` (no USB debugging).
+
+#### 3. Add Another Windows / Linux PC (Same Network)
+1. Copy `remote_agent.py` and `lan_protocol.py` to the target PC.
+2. Start the agent:
+   - **Windows:** `start_agent.bat` (or `python remote_agent.py --pin 1234 --port 24800`)
+   - **Linux:** `./start_agent.sh` (or `python3 remote_agent.py --pin 1234 --port 24800`)
+   - *One-time Linux `/dev/uinput` permission:*
+     ```bash
+     sudo usermod -aG input $USER
+     echo 'KERNEL=="uinput", GROUP="input", MODE="0660"' | sudo tee /etc/udev/rules.d/99-uinput.rules
+     sudo udevadm control --reload-rules && sudo udevadm trigger
+     ```
+     *(Re-login, or run temporarily with `sudo python3 remote_agent.py`.)*
+3. Enter the displayed `IP:24800` and PIN in the Host GUI and click **Bağlantıyı Test Et**.
