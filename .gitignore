@@ -14,6 +14,13 @@ kvm_config.json
 *.log
 *.tmp
 
+# Android build intermediates & compiled APK binaries (distributed via GitHub Releases)
+android_helper/build/
+android_helper/*.idsig
+*.apk
+*.keystore
+*.jks
+
 # Editor & OS files
 .vscode/
 .idea/
