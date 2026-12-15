@@ -1,82 +1,64 @@
 """
-Interactive Display Arrangement & KVM Control GUI (tkinter, stdlib only).
-Drag the tablet around the PC monitor to choose which edge & alignment shares mouse/keyboard.
+Clean, minimal Multi-Device KVM Control GUI (tkinter, stdlib only).
+Single-key Left Alt cycles smoothly across PC, Android (scrcpy UHID),
+and Windows/Linux LAN targets (remote_agent.py).
 """
 
 from __future__ import annotations
 
-import re
+import queue
+import threading
 import tkinter as tk
 from tkinter import messagebox, simpledialog, ttk
 from typing import Optional
 
+from android_discovery import DiscoveredAndroid, discover_android_devices
 from kvm_control import (
     KvmSession,
     find_scrcpy_and_adb,
-    get_screen_size,
     run_adb,
 )
-from layout_engine import (
-    KvmConfig,
-    compute_tablet_layout_rect,
-    shared_edge_overlap,
-    snap_tablet_offset,
-)
+from lan_host import LanAgentClient
+from layout_engine import DeviceConfig, KvmConfig
 
 BG_DARK = "#12161f"
 BG_CARD = "#1b2230"
-BG_CANVAS = "#0d1118"
+BG_INPUT = "#0d1118"
 FG_TEXT = "#e6edf3"
 FG_MUTED = "#8b949e"
-PC_FILL = "#1f3a5f"
-PC_OUTLINE = "#58a6ff"
-TAB_FILL = "#253b34"
-TAB_OUTLINE = "#3fb950"
-PORTAL_COLOR = "#00e5ff"
-PORTAL_MUTED = "#484f58"
-SNAP_COLOR = "#f0b429"
 ACCENT_BTN = "#238636"
 STOP_BTN = "#da3633"
-
-SNAP_LABELS_TR = {
-    "top": "Üst Hiza",
-    "bottom": "Alt Hiza",
-    "left": "Sol Hiza",
-    "right": "Sağ Hiza",
-    "center": "Orta Hiza",
-}
-
-SIDE_LABELS_TR = {
-    "right": "Sağ (PC Sağ ⇄ Tablet Sol)",
-    "left": "Sol (PC Sol ⇄ Tablet Sağ)",
-    "top": "Üst (PC Üst ⇅ Tablet Alt)",
-    "bottom": "Alt (PC Alt ⇅ Tablet Üst)",
-    "none": "Kapalı (Sadece Sol Alt)",
-}
 
 
 class KvmGuiApp:
     def __init__(self, root: tk.Tk) -> None:
         self.root = root
-        self.root.title("Multi-Platform Control — Ekran Düzeni & KVM")
+        self.root.title("Multi-Platform Control")
         self.root.configure(bg=BG_DARK)
-        self.root.minsize(820, 630)
+        self.root.minsize(560, 420)
+        self.root.geometry("600x450")
 
         self.cfg = KvmConfig.load()
-        self._det_pc_w, self._det_pc_h = get_screen_size()
-        self.pc_w, self.pc_h = self.cfg.pc_dims(self._det_pc_w, self._det_pc_h)
         self.session: Optional[KvmSession] = None
-
-        # Canvas mapping state
-        self._canvas_scale = 0.1
-        self._canvas_ox = 0.0
-        self._canvas_oy = 0.0
-        self._dragging = False
-        self._active_snap: Optional[str] = None
-        self._tab_bbox = (0.0, 0.0, 0.0, 0.0)
+        self.selected_id: str = self.cfg.primary_device.id
+        self._ui_queue: queue.SimpleQueue = queue.SimpleQueue()
 
         self._build_ui()
+        # Prevent Left Alt from entering Windows' modal menu loop (SC_KEYMENU)
+        self.root.bind_all("<KeyPress-Alt_L>", lambda _e: "break")
+        self.root.bind_all("<KeyRelease-Alt_L>", lambda _e: "break")
+
+        self._refresh_device_list()
+        self._load_selected_into_form()
+        self._poll_ui_queue()
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
+
+    def _selected_device(self) -> DeviceConfig:
+        for d in self.cfg.devices:
+            if d.id == self.selected_id:
+                return d
+        self.selected_id = self.cfg.primary_device.id
+        return self.cfg.primary_device
 
     def _build_ui(self) -> None:
         style = ttk.Style()
@@ -84,16 +66,12 @@ class KvmGuiApp:
             style.theme_use("clam")
         except Exception:
             pass
-        style.configure("Dark.TFrame", background=BG_DARK)
-        style.configure("Card.TFrame", background=BG_CARD)
-        style.configure("Dark.TLabel", background=BG_DARK, foreground=FG_TEXT, font=("Segoe UI", 10))
-        style.configure("Card.TLabel", background=BG_CARD, foreground=FG_TEXT, font=("Segoe UI", 9))
-        style.configure("Muted.TLabel", background=BG_DARK, foreground=FG_MUTED, font=("Segoe UI", 9))
         style.configure("Dark.TRadiobutton", background=BG_CARD, foreground=FG_TEXT, font=("Segoe UI", 9))
         style.configure("Dark.TCheckbutton", background=BG_CARD, foreground=FG_TEXT, font=("Segoe UI", 9))
+        style.configure("Bg.TCheckbutton", background=BG_DARK, foreground=FG_MUTED, font=("Segoe UI", 9))
 
         # Header
-        header = tk.Frame(self.root, bg=BG_DARK, padx=16, pady=10)
+        header = tk.Frame(self.root, bg=BG_DARK, padx=16, pady=12)
         header.pack(fill=tk.X)
 
         tk.Label(
@@ -111,569 +89,312 @@ class KvmGuiApp:
             bg="#2d333b",
             fg=FG_TEXT,
             font=("Segoe UI Semibold", 9),
-            padx=10,
+            padx=12,
             pady=4,
         )
         self.status_badge.pack(side=tk.RIGHT)
 
-        # Drag hint & side summary
-        info_bar = tk.Frame(self.root, bg=BG_DARK, padx=16, pady=0)
-        info_bar.pack(fill=tk.X)
-        tk.Label(
-            info_bar,
-            text="Tableti fareyle sürükleyip PC ekranının istediğiniz kenarına hizalayın. Parlak mavi çizgi aktif geçiş kenarıdır.",
-            bg=BG_DARK,
-            fg=FG_MUTED,
-            font=("Segoe UI", 9),
-        ).pack(side=tk.LEFT)
+        # Device List Card
+        list_card = tk.Frame(self.root, bg=BG_CARD, padx=14, pady=12)
+        list_card.pack(fill=tk.BOTH, expand=True, padx=16, pady=(0, 10))
 
-        self.side_label_var = tk.StringVar(value="")
-        tk.Label(
-            info_bar,
-            textvariable=self.side_label_var,
-            bg=BG_DARK,
-            fg=PORTAL_COLOR,
-            font=("Segoe UI Semibold", 9),
+        top_row = tk.Frame(list_card, bg=BG_CARD)
+        top_row.pack(fill=tk.X, pady=(0, 8))
+
+        tk.Label(top_row, text="Cihazlar", bg=BG_CARD, fg=FG_TEXT, font=("Segoe UI Semibold", 10)).pack(side=tk.LEFT)
+
+        tk.Button(
+            top_row, text="Sil", bg="#30363d", fg="#ff7b72",
+            activebackground="#da3633", activeforeground="#ffffff",
+            relief=tk.FLAT, padx=10, pady=3, font=("Segoe UI", 9),
+            command=self._delete_selected_device,
         ).pack(side=tk.RIGHT)
 
-        # Interactive 2D Arrangement Canvas
-        canvas_wrap = tk.Frame(self.root, bg=BG_DARK, padx=16, pady=8)
-        canvas_wrap.pack(fill=tk.BOTH, expand=True)
+        tk.Button(
+            top_row, text="+ Win/Linux (LAN)", bg="#2d2547", fg="#d2a8ff",
+            activebackground="#8957e5", activeforeground="#ffffff",
+            relief=tk.FLAT, padx=10, pady=3, font=("Segoe UI Semibold", 9),
+            command=lambda: self._add_device("lan"),
+        ).pack(side=tk.RIGHT, padx=(0, 6))
 
-        self.canvas = tk.Canvas(
-            canvas_wrap,
-            bg=BG_CANVAS,
+        tk.Button(
+            top_row, text="+ Android", bg="#213a31", fg="#7ee787",
+            activebackground="#2ea043", activeforeground="#ffffff",
+            relief=tk.FLAT, padx=10, pady=3, font=("Segoe UI Semibold", 9),
+            command=lambda: self._add_device("android"),
+        ).pack(side=tk.RIGHT, padx=(0, 6))
+
+        self.dev_listbox = tk.Listbox(
+            list_card,
+            bg=BG_INPUT,
+            fg=FG_TEXT,
+            selectbackground="#1f6feb",
+            selectforeground="#ffffff",
             highlightthickness=1,
             highlightbackground="#30363d",
-            height=300,
-        )
-        self.canvas.pack(fill=tk.BOTH, expand=True)
-        self.canvas.bind("<Configure>", lambda _e: self._redraw_canvas())
-        self.canvas.bind("<ButtonPress-1>", self._on_canvas_press)
-        self.canvas.bind("<B1-Motion>", self._on_canvas_drag)
-        self.canvas.bind("<ButtonRelease-1>", self._on_canvas_release)
-
-        # Settings Card
-        card = tk.Frame(self.root, bg=BG_CARD, padx=14, pady=12)
-        card.pack(fill=tk.X, padx=16, pady=(0, 12))
-
-        # Row 1: Connection Mode + Wi-Fi IP + Pair
-        row1 = tk.Frame(card, bg=BG_CARD)
-        row1.pack(fill=tk.X, pady=(0, 8))
-
-        tk.Label(row1, text="Bağlantı:", bg=BG_CARD, fg=FG_TEXT, font=("Segoe UI Semibold", 9)).pack(side=tk.LEFT, padx=(0, 8))
-
-        self.mode_var = tk.StringVar(value=self.cfg.mode)
-        for val, label in [("usb", "USB (ADB)"), ("wifi", "Wi-Fi (Aynı Ağ)"), ("otg", "USB OTG")]:
-            ttk.Radiobutton(
-                row1,
-                text=label,
-                value=val,
-                variable=self.mode_var,
-                style="Dark.TRadiobutton",
-                command=self._on_settings_changed,
-            ).pack(side=tk.LEFT, padx=(0, 10))
-
-        tk.Label(row1, text="Wi-Fi IP:Port:", bg=BG_CARD, fg=FG_MUTED, font=("Segoe UI", 9)).pack(side=tk.LEFT, padx=(12, 6))
-        self.wifi_ip_var = tk.StringVar(value=self.cfg.wifi_ip)
-        self.wifi_entry = tk.Entry(
-            row1,
-            textvariable=self.wifi_ip_var,
-            bg=BG_DARK,
-            fg=FG_TEXT,
-            insertbackground=FG_TEXT,
             relief=tk.FLAT,
-            width=22,
-            font=("Consolas", 9),
+            font=("Segoe UI", 10),
+            activestyle="none",
+            height=5,
         )
-        self.wifi_entry.pack(side=tk.LEFT, padx=(0, 8), ipady=3)
-        self.wifi_entry.bind("<FocusOut>", lambda _e: self._on_settings_changed())
+        self.dev_listbox.pack(fill=tk.BOTH, expand=True)
+        self.dev_listbox.bind("<<ListboxSelect>>", self._on_list_select)
+
+        # Selected Device Settings Card
+        edit_card = tk.Frame(self.root, bg=BG_CARD, padx=14, pady=12)
+        edit_card.pack(fill=tk.X, padx=16, pady=(0, 10))
+
+        row_name = tk.Frame(edit_card, bg=BG_CARD)
+        row_name.pack(fill=tk.X, pady=(0, 8))
+
+        tk.Label(row_name, text="Ad:", bg=BG_CARD, fg=FG_MUTED, font=("Segoe UI", 9)).pack(side=tk.LEFT, padx=(0, 6))
+        self.dev_name_var = tk.StringVar()
+        ent_name = tk.Entry(
+            row_name, textvariable=self.dev_name_var, bg=BG_INPUT, fg=FG_TEXT,
+            insertbackground=FG_TEXT, relief=tk.FLAT, width=22, font=("Segoe UI", 9),
+        )
+        ent_name.pack(side=tk.LEFT, ipady=4, padx=(0, 12))
+        ent_name.bind("<FocusOut>", lambda _e: self._apply_device_fields())
+        ent_name.bind("<Return>", lambda _e: self._apply_device_fields())
+
+        self.dev_enabled_var = tk.BooleanVar(value=True)
+        ttk.Checkbutton(
+            row_name, text="Aktif", variable=self.dev_enabled_var,
+            style="Dark.TCheckbutton", command=self._apply_device_fields,
+        ).pack(side=tk.LEFT)
+
+        # Dynamic container for Android vs LAN settings
+        self.kind_container = tk.Frame(edit_card, bg=BG_CARD)
+        self.kind_container.pack(fill=tk.X)
+
+        # --- Android settings ---
+        self.android_frame = tk.Frame(self.kind_container, bg=BG_CARD)
+        arow1 = tk.Frame(self.android_frame, bg=BG_CARD)
+        arow1.pack(fill=tk.X, pady=(0, 6))
+        self.adb_mode_var = tk.StringVar(value="usb")
+        for val, lbl in [("usb", "USB (ADB)"), ("wifi", "Wi-Fi (ADB)"), ("otg", "USB OTG")]:
+            ttk.Radiobutton(
+                arow1, text=lbl, value=val, variable=self.adb_mode_var,
+                style="Dark.TRadiobutton", command=self._apply_device_fields,
+            ).pack(side=tk.LEFT, padx=(0, 12))
+
+        arow2 = tk.Frame(self.android_frame, bg=BG_CARD)
+        arow2.pack(fill=tk.X)
+        tk.Label(arow2, text="Wi-Fi IP:Port:", bg=BG_CARD, fg=FG_MUTED, font=("Segoe UI", 9)).pack(side=tk.LEFT, padx=(0, 6))
+        self.wifi_ip_var = tk.StringVar()
+        ent_wifi = tk.Entry(
+            arow2, textvariable=self.wifi_ip_var, bg=BG_INPUT, fg=FG_TEXT,
+            insertbackground=FG_TEXT, relief=tk.FLAT, width=20, font=("Consolas", 9),
+        )
+        ent_wifi.pack(side=tk.LEFT, ipady=4, padx=(0, 8))
+        ent_wifi.bind("<FocusOut>", lambda _e: self._apply_device_fields())
 
         tk.Button(
-            row1,
-            text="Eşleştir (Pair)",
-            bg="#30363d",
-            fg=FG_TEXT,
-            activebackground="#484f58",
-            activeforeground=FG_TEXT,
-            relief=tk.FLAT,
-            padx=10,
-            pady=3,
-            font=("Segoe UI", 9),
+            arow2, text="Ağda Ara", bg="#1f6feb", fg="#ffffff",
+            activebackground="#388bfd", activeforeground="#ffffff",
+            relief=tk.FLAT, padx=10, pady=4, font=("Segoe UI Semibold", 9),
+            command=self._open_android_discovery,
+        ).pack(side=tk.LEFT, padx=(0, 6))
+
+        tk.Button(
+            arow2, text="Eşleştir (Pair)", bg="#30363d", fg=FG_TEXT,
+            relief=tk.FLAT, padx=10, pady=4, font=("Segoe UI", 9),
             command=self._pair_wifi_dialog,
-        ).pack(side=tk.LEFT)
-
-        # Row 2: Resolutions (PC & Tablet)
-        row_res = tk.Frame(card, bg=BG_CARD)
-        row_res.pack(fill=tk.X, pady=(0, 8))
-
-        tk.Label(row_res, text="PC Çözünürlük:", bg=BG_CARD, fg=FG_TEXT, font=("Segoe UI Semibold", 9)).pack(side=tk.LEFT, padx=(0, 6))
-        self.pc_w_var = tk.StringVar(value=str(self.pc_w))
-        self.pc_h_var = tk.StringVar(value=str(self.pc_h))
-        for var in (self.pc_w_var, self.pc_h_var):
-            ent = tk.Entry(
-                row_res,
-                textvariable=var,
-                bg=BG_DARK,
-                fg=FG_TEXT,
-                insertbackground=FG_TEXT,
-                relief=tk.FLAT,
-                width=6,
-                justify=tk.CENTER,
-                font=("Consolas", 9),
-            )
-            ent.pack(side=tk.LEFT, ipady=3)
-            ent.bind("<Return>", lambda _e: self._apply_resolutions())
-            if var is self.pc_w_var:
-                tk.Label(row_res, text="×", bg=BG_CARD, fg=FG_MUTED, font=("Segoe UI", 9)).pack(side=tk.LEFT, padx=3)
-
-        tk.Label(row_res, text="Tablet Çözünürlük:", bg=BG_CARD, fg=FG_TEXT, font=("Segoe UI Semibold", 9)).pack(side=tk.LEFT, padx=(14, 6))
-        tw_cur, th_cur = self.cfg.tablet_dims()
-        self.tab_w_var = tk.StringVar(value=str(tw_cur))
-        self.tab_h_var = tk.StringVar(value=str(th_cur))
-        for var in (self.tab_w_var, self.tab_h_var):
-            ent = tk.Entry(
-                row_res,
-                textvariable=var,
-                bg=BG_DARK,
-                fg=FG_TEXT,
-                insertbackground=FG_TEXT,
-                relief=tk.FLAT,
-                width=6,
-                justify=tk.CENTER,
-                font=("Consolas", 9),
-            )
-            ent.pack(side=tk.LEFT, ipady=3)
-            ent.bind("<Return>", lambda _e: self._apply_resolutions())
-            if var is self.tab_w_var:
-                tk.Label(row_res, text="×", bg=BG_CARD, fg=FG_MUTED, font=("Segoe UI", 9)).pack(side=tk.LEFT, padx=3)
+        ).pack(side=tk.LEFT, padx=(0, 6))
 
         tk.Button(
-            row_res,
-            text="Uygula",
-            bg="#30363d",
-            fg=FG_TEXT,
-            activebackground="#484f58",
-            activeforeground=FG_TEXT,
-            relief=tk.FLAT,
-            padx=10,
-            pady=3,
-            font=("Segoe UI", 9),
-            command=self._apply_resolutions,
-        ).pack(side=tk.LEFT, padx=(10, 6))
-
-        tk.Button(
-            row_res,
-            text="Otomatik Algıla",
-            bg="#30363d",
-            fg=FG_TEXT,
-            activebackground="#484f58",
-            activeforeground=FG_TEXT,
-            relief=tk.FLAT,
-            padx=10,
-            pady=3,
-            font=("Segoe UI", 9),
-            command=self._detect_resolutions,
+            arow2, text="TR Klavye", bg="#30363d", fg=FG_TEXT,
+            relief=tk.FLAT, padx=10, pady=4, font=("Segoe UI", 9),
+            command=self._open_tablet_keyboard_settings,
         ).pack(side=tk.LEFT)
 
-        # Row 3: Orientation + Sensitivity + Toggles
-        row2 = tk.Frame(card, bg=BG_CARD)
-        row2.pack(fill=tk.X, pady=(0, 10))
+        # --- LAN (Windows / Linux) settings ---
+        self.lan_frame = tk.Frame(self.kind_container, bg=BG_CARD)
+        lrow = tk.Frame(self.lan_frame, bg=BG_CARD)
+        lrow.pack(fill=tk.X)
 
-        tk.Label(row2, text="Tablet Yönü:", bg=BG_CARD, fg=FG_TEXT, font=("Segoe UI Semibold", 9)).pack(side=tk.LEFT, padx=(0, 8))
-        self.orient_var = tk.StringVar(value=self.cfg.orientation)
-        for val, label in [("landscape", "Yatay"), ("portrait", "Dikey")]:
-            ttk.Radiobutton(
-                row2,
-                text=label,
-                value=val,
-                variable=self.orient_var,
-                style="Dark.TRadiobutton",
-                command=self._on_orientation_changed,
-            ).pack(side=tk.LEFT, padx=(0, 10))
-
-        tk.Label(row2, text="Dönüş Hızı:", bg=BG_CARD, fg=FG_MUTED, font=("Segoe UI", 9)).pack(side=tk.LEFT, padx=(10, 6))
-        self.gain_var = tk.DoubleVar(value=self.cfg.return_gain)
-        self.gain_label_var = tk.StringVar(value=f"{self.cfg.return_gain:.2f}x")
-        scale = tk.Scale(
-            row2,
-            from_=0.4,
-            to=2.2,
-            resolution=0.05,
-            orient=tk.HORIZONTAL,
-            variable=self.gain_var,
-            showvalue=False,
-            bg=BG_CARD,
-            fg=FG_TEXT,
-            troughcolor=BG_DARK,
-            highlightthickness=0,
-            length=100,
-            command=lambda _v: self._on_gain_changed(),
+        tk.Label(lrow, text="IP:Port:", bg=BG_CARD, fg=FG_MUTED, font=("Segoe UI", 9)).pack(side=tk.LEFT, padx=(0, 6))
+        self.lan_addr_var = tk.StringVar()
+        ent_lan = tk.Entry(
+            lrow, textvariable=self.lan_addr_var, bg=BG_INPUT, fg=FG_TEXT,
+            insertbackground=FG_TEXT, relief=tk.FLAT, width=22, font=("Consolas", 9),
         )
-        scale.pack(side=tk.LEFT)
-        tk.Label(row2, textvariable=self.gain_label_var, bg=BG_CARD, fg=FG_TEXT, font=("Consolas", 9), width=5).pack(side=tk.LEFT, padx=(4, 10))
+        ent_lan.pack(side=tk.LEFT, ipady=4, padx=(0, 10))
+        ent_lan.bind("<FocusOut>", lambda _e: self._apply_device_fields())
 
-        self.stealth_var = tk.BooleanVar(value=not self.cfg.visible)
-        ttk.Checkbutton(
-            row2,
-            text="Gizli Pencere",
-            variable=self.stealth_var,
-            style="Dark.TCheckbutton",
-            command=self._on_settings_changed,
-        ).pack(side=tk.RIGHT)
+        tk.Label(lrow, text="PIN:", bg=BG_CARD, fg=FG_MUTED, font=("Segoe UI", 9)).pack(side=tk.LEFT, padx=(0, 6))
+        self.lan_pin_var = tk.StringVar()
+        ent_pin = tk.Entry(
+            lrow, textvariable=self.lan_pin_var, bg=BG_INPUT, fg=FG_TEXT,
+            insertbackground=FG_TEXT, relief=tk.FLAT, width=10, font=("Consolas", 9),
+        )
+        ent_pin.pack(side=tk.LEFT, ipady=4, padx=(0, 10))
+        ent_pin.bind("<FocusOut>", lambda _e: self._apply_device_fields())
 
-        self.auto_edge_var = tk.BooleanVar(value=self.cfg.auto_edge_switch)
-        ttk.Checkbutton(
-            row2,
-            text="Kenardan Otomatik Geçiş",
-            variable=self.auto_edge_var,
-            style="Dark.TCheckbutton",
-            command=self._on_settings_changed,
-        ).pack(side=tk.RIGHT, padx=(0, 12))
+        tk.Button(
+            lrow, text="Bağlantıyı Test Et", bg="#30363d", fg=FG_TEXT,
+            relief=tk.FLAT, padx=10, pady=4, font=("Segoe UI", 9),
+            command=self._test_lan_connection,
+        ).pack(side=tk.LEFT)
 
-        # Row 3: Action buttons
-        row3 = tk.Frame(card, bg=BG_CARD)
-        row3.pack(fill=tk.X)
+        # Footer Bar
+        footer = tk.Frame(self.root, bg=BG_DARK, padx=16, pady=10)
+        footer.pack(fill=tk.X)
 
         self.start_btn = tk.Button(
-            row3,
+            footer,
             text="▶  KVM'i Başlat",
             bg=ACCENT_BTN,
             fg="#ffffff",
             activebackground="#2ea043",
             activeforeground="#ffffff",
             relief=tk.FLAT,
-            padx=18,
-            pady=7,
+            padx=20,
+            pady=8,
             font=("Segoe UI Semibold", 10),
             command=self._toggle_kvm,
         )
         self.start_btn.pack(side=tk.LEFT)
 
-        tk.Button(
-            row3,
-            text="Ortala",
-            bg="#30363d",
-            fg=FG_TEXT,
-            activebackground="#484f58",
-            activeforeground=FG_TEXT,
-            relief=tk.FLAT,
-            padx=12,
-            pady=7,
-            font=("Segoe UI", 9),
-            command=self._center_tablet,
-        ).pack(side=tk.LEFT, padx=(10, 0))
-
-        tk.Button(
-            row3,
-            text="Türkçe Klavye Ayarı",
-            bg="#30363d",
-            fg=FG_TEXT,
-            activebackground="#484f58",
-            activeforeground=FG_TEXT,
-            relief=tk.FLAT,
-            padx=12,
-            pady=7,
-            font=("Segoe UI", 9),
-            command=self._open_tablet_keyboard_settings,
-        ).pack(side=tk.LEFT, padx=(8, 0))
+        self.stealth_var = tk.BooleanVar(value=not self.cfg.visible)
+        ttk.Checkbutton(
+            footer, text="Gizli Pencere", variable=self.stealth_var,
+            style="Bg.TCheckbutton", command=self._on_global_changed,
+        ).pack(side=tk.LEFT, padx=(14, 0))
 
         tk.Label(
-            row3,
-            text="Kısayol: Sol Alt (Tek tuşla PC ⇄ Tablet geçişi)",
-            bg=BG_CARD,
+            footer,
+            text="Sol Alt: Geçiş  •  Ctrl+Alt+Esc: Acil Çıkış",
+            bg=BG_DARK,
             fg=FG_MUTED,
             font=("Segoe UI", 9),
         ).pack(side=tk.RIGHT)
 
-        self._update_side_label()
+    # ---------------- Device Management ----------------
 
-    # ---------------- Canvas Drawing & Dragging ----------------
-
-    def _to_canvas(self, lx: float, ly: float) -> tuple[float, float]:
-        return self._canvas_ox + lx * self._canvas_scale, self._canvas_oy + ly * self._canvas_scale
-
-    def _to_layout(self, cx: float, cy: float) -> tuple[float, float]:
-        return (cx - self._canvas_ox) / self._canvas_scale, (cy - self._canvas_oy) / self._canvas_scale
-
-    def _redraw_canvas(self) -> None:
-        self.canvas.delete("all")
-        cw = max(200, self.canvas.winfo_width())
-        ch = max(160, self.canvas.winfo_height())
-
-        # Subtle background grid
-        step = 28
-        for gx in range(0, cw, step):
-            self.canvas.create_line(gx, 0, gx, ch, fill="#161b22")
-        for gy in range(0, ch, step):
-            self.canvas.create_line(0, gy, cw, gy, fill="#161b22")
-
-        # Fit PC + possible tablet around it with generous padding
-        total_w = self.pc_w * 3.1
-        total_h = self.pc_h * 3.1
-        self._canvas_scale = min((cw - 40) / total_w, (ch - 40) / total_h)
-        self._canvas_ox = cw / 2.0 - (self.pc_w * self._canvas_scale) / 2.0
-        self._canvas_oy = ch / 2.0 - (self.pc_h * self._canvas_scale) / 2.0
-
-        # Draw PC monitor
-        px0, py0 = self._to_canvas(0, 0)
-        px1, py1 = self._to_canvas(self.pc_w, self.pc_h)
-        self.canvas.create_rectangle(
-            px0, py0, px1, py1, fill=PC_FILL, outline=PC_OUTLINE, width=2
-        )
-        self.canvas.create_text(
-            (px0 + px1) / 2,
-            (py0 + py1) / 2 - 8,
-            text="1 · PC Ekranı",
-            fill=FG_TEXT,
-            font=("Segoe UI Semibold", 11),
-        )
-        self.canvas.create_text(
-            (px0 + px1) / 2,
-            (py0 + py1) / 2 + 12,
-            text=f"{self.pc_w} × {self.pc_h}",
-            fill=FG_MUTED,
-            font=("Consolas", 9),
-        )
-
-        # Draw Tablet
-        tx0, ty0, tx1, ty1 = compute_tablet_layout_rect(self.pc_w, self.pc_h, self.cfg)
-        ctx0, cty0 = self._to_canvas(tx0, ty0)
-        ctx1, cty1 = self._to_canvas(tx1, ty1)
-        self._tab_bbox = (ctx0, cty0, ctx1, cty1)
-
-        tw_real, th_real = self.cfg.tablet_dims()
-        self.canvas.create_rectangle(
-            ctx0, cty0, ctx1, cty1, fill=TAB_FILL, outline=TAB_OUTLINE, width=2
-        )
-        self.canvas.create_text(
-            (ctx0 + ctx1) / 2,
-            (cty0 + cty1) / 2 - 8,
-            text="2 · Tab S6 Lite",
-            fill=FG_TEXT,
-            font=("Segoe UI Semibold", 10),
-        )
-        self.canvas.create_text(
-            (ctx0 + ctx1) / 2,
-            (cty0 + cty1) / 2 + 10,
-            text=f"{tw_real} × {th_real}",
-            fill=FG_MUTED,
-            font=("Consolas", 8),
-        )
-
-        # Highlight shared crossing portal
-        ov = shared_edge_overlap(self.pc_w, self.pc_h, self.cfg)
-        if ov is not None:
-            s, e = ov
-            if self.cfg.side == "right":
-                x0, y0 = self._to_canvas(self.pc_w, s)
-                x1, y1 = self._to_canvas(self.pc_w, e)
-                arrow = "⇄"
-            elif self.cfg.side == "left":
-                x0, y0 = self._to_canvas(0, s)
-                x1, y1 = self._to_canvas(0, e)
-                arrow = "⇄"
-            elif self.cfg.side == "top":
-                x0, y0 = self._to_canvas(s, 0)
-                x1, y1 = self._to_canvas(e, 0)
-                arrow = "⇅"
+    def _refresh_device_list(self) -> None:
+        self.dev_listbox.delete(0, tk.END)
+        sel_idx = 0
+        for i, d in enumerate(self.cfg.devices):
+            icon = "●" if d.enabled else "○"
+            if d.kind == "android":
+                detail = f"Android · {d.adb_mode.upper()}"
+                if d.adb_mode == "wifi" and d.wifi_ip:
+                    detail += f" ({d.wifi_ip})"
             else:
-                x0, y0 = self._to_canvas(s, self.pc_h)
-                x1, y1 = self._to_canvas(e, self.pc_h)
-                arrow = "⇅"
+                detail = f"LAN · {d.lan_address}"
+            self.dev_listbox.insert(tk.END, f"  {icon}  {d.name}   —   {detail}")
+            if d.id == self.selected_id:
+                sel_idx = i
+        if self.cfg.devices:
+            self.dev_listbox.selection_set(sel_idx)
 
-            if self.cfg.auto_edge_switch:
-                self.canvas.create_line(x0, y0, x1, y1, fill=PORTAL_COLOR, width=5, capstyle=tk.ROUND)
-                self.canvas.create_text(
-                    (x0 + x1) / 2,
-                    (y0 + y1) / 2,
-                    text=arrow,
-                    fill="#ffffff",
-                    font=("Segoe UI Bold", 12),
-                )
-            else:
-                self.canvas.create_line(x0, y0, x1, y1, fill=PORTAL_MUTED, width=3, dash=(6, 4))
+    def _on_list_select(self, _e=None) -> None:
+        sel = self.dev_listbox.curselection()
+        if sel:
+            idx = int(sel[0])
+            if 0 <= idx < len(self.cfg.devices):
+                self.selected_id = self.cfg.devices[idx].id
+                self._load_selected_into_form()
 
-        # Draw magnetic snap alignment guide while dragging
-        if self._dragging and self._active_snap:
-            if self._active_snap in ("top", "bottom", "center") and self.cfg.side in ("right", "left"):
-                gy_l = 0.0 if self._active_snap == "top" else float(self.pc_h) if self._active_snap == "bottom" else self.pc_h / 2.0
-                _, gy = self._to_canvas(0, gy_l)
-                self.canvas.create_line(10, gy, cw - 10, gy, fill=SNAP_COLOR, width=1, dash=(5, 4))
-                self.canvas.create_text(
-                    cw - 16,
-                    gy - 10,
-                    text=SNAP_LABELS_TR.get(self._active_snap, ""),
-                    fill=SNAP_COLOR,
-                    anchor=tk.E,
-                    font=("Segoe UI Semibold", 8),
-                )
-            elif self._active_snap in ("left", "right", "center") and self.cfg.side in ("top", "bottom"):
-                gx_l = 0.0 if self._active_snap == "left" else float(self.pc_w) if self._active_snap == "right" else self.pc_w / 2.0
-                gx, _ = self._to_canvas(gx_l, 0)
-                self.canvas.create_line(gx, 10, gx, ch - 10, fill=SNAP_COLOR, width=1, dash=(5, 4))
-                self.canvas.create_text(
-                    gx + 8,
-                    18,
-                    text=SNAP_LABELS_TR.get(self._active_snap, ""),
-                    fill=SNAP_COLOR,
-                    anchor=tk.W,
-                    font=("Segoe UI Semibold", 8),
-                )
-
-    def _on_canvas_press(self, event: tk.Event) -> None:
-        x0, y0, x1, y1 = self._tab_bbox
-        if x0 - 15 <= event.x <= x1 + 15 and y0 - 15 <= event.y <= y1 + 15:
-            self._dragging = True
-            self._update_tablet_from_pointer(event.x, event.y)
-
-    def _on_canvas_drag(self, event: tk.Event) -> None:
-        if not self._dragging:
-            return
-        self._update_tablet_from_pointer(event.x, event.y)
-
-    def _on_canvas_release(self, _event: tk.Event) -> None:
-        if self._dragging:
-            self._dragging = False
-            self._active_snap = None
-            self._save_and_push_config()
-            self._redraw_canvas()
-
-    def _update_tablet_from_pointer(self, cx: float, cy: float) -> None:
-        lx, ly = self._to_layout(cx, cy)
-        dx = (lx - self.pc_w / 2.0) / max(1.0, self.pc_w / 2.0)
-        dy = (ly - self.pc_h / 2.0) / max(1.0, self.pc_h / 2.0)
-
-        if abs(dx) >= abs(dy):
-            self.cfg.side = "right" if dx >= 0 else "left"
-            th = self.pc_h * self.cfg.tablet_scale
-            max_shift = (self.pc_h + th) * 0.4
-            raw_off = (ly - self.pc_h / 2.0) / max(1.0, max_shift)
+    def _add_device(self, kind: str) -> None:
+        idx = len(self.cfg.devices) + 1
+        if kind == "android":
+            dev = DeviceConfig(id=f"android-{idx}", name=f"Android {idx}", kind="android")
         else:
-            self.cfg.side = "bottom" if dy >= 0 else "top"
-            tw = self.pc_w * self.cfg.tablet_scale
-            max_shift = (self.pc_w + tw) * 0.4
-            raw_off = (lx - self.pc_w / 2.0) / max(1.0, max_shift)
-
-        snapped_off, snap_name = snap_tablet_offset(raw_off, self.pc_w, self.pc_h, self.cfg)
-        self.cfg.offset = snapped_off
-        self._active_snap = snap_name
-        self._update_side_label()
-        self._redraw_canvas()
-        if self.session and self.session.is_running():
-            self.session.update_config(self.cfg)
-
-    # ---------------- Settings & Actions ----------------
-
-    def _update_side_label(self) -> None:
-        base = SIDE_LABELS_TR.get(self.cfg.side, self.cfg.side)
-        if not self.cfg.auto_edge_switch:
-            self.side_label_var.set(f"{base}  •  Otomatik Geçiş: Kapalı")
-        else:
-            self.side_label_var.set(f"{base}  •  Otomatik Geçiş: Açık")
-
-    def _on_gain_changed(self) -> None:
-        val = float(self.gain_var.get())
-        self.gain_label_var.set(f"{val:.2f}x")
-        self.cfg.return_gain = round(val, 2)
+            dev = DeviceConfig(
+                id=f"lan-{idx}",
+                name=f"PC / Linux {idx}",
+                kind="lan",
+                lan_address="192.168.1.50:24800",
+                lan_pin="1234",
+            )
+        self.cfg.devices.append(dev)
+        self.selected_id = dev.id
         self._save_and_push_config()
+        self._refresh_device_list()
+        self._load_selected_into_form()
 
-    def _on_orientation_changed(self) -> None:
-        self.cfg.orientation = self.orient_var.get()
-        tw, th = self.cfg.tablet_dims()
-        self.tab_w_var.set(str(tw))
-        self.tab_h_var.set(str(th))
-        self._save_and_push_config()
-        self._redraw_canvas()
-
-    def _apply_resolutions(self) -> None:
-        try:
-            pw = int(self.pc_w_var.get().strip())
-            ph = int(self.pc_h_var.get().strip())
-            tw = int(self.tab_w_var.get().strip())
-            th = int(self.tab_h_var.get().strip())
-            if pw < 320 or ph < 240 or tw < 320 or th < 240:
-                raise ValueError("Çözünürlük en az 320×240 olmalıdır.")
-        except ValueError as exc:
-            messagebox.showwarning("Geçersiz Çözünürlük", str(exc))
+    def _delete_selected_device(self) -> None:
+        if len(self.cfg.devices) <= 1:
+            messagebox.showinfo("Bilgi", "En az bir cihaz kalmalıdır.")
             return
-
-        self.cfg.pc_width = pw
-        self.cfg.pc_height = ph
-        self.pc_w, self.pc_h = pw, ph
-
-        self.cfg.tablet_long_px = max(tw, th)
-        self.cfg.tablet_short_px = min(tw, th)
-        self.cfg.orientation = "portrait" if th > tw else "landscape"
-        self.orient_var.set(self.cfg.orientation)
-
+        self.cfg.devices = [d for d in self.cfg.devices if d.id != self.selected_id]
+        self.selected_id = self.cfg.devices[0].id
         self._save_and_push_config()
-        self._redraw_canvas()
+        self._refresh_device_list()
+        self._load_selected_into_form()
 
-    def _detect_resolutions(self) -> None:
-        self._det_pc_w, self._det_pc_h = get_screen_size()
-        self.cfg.pc_width = self._det_pc_w
-        self.cfg.pc_height = self._det_pc_h
-        self.pc_w, self.pc_h = self._det_pc_w, self._det_pc_h
-        self.pc_w_var.set(str(self.pc_w))
-        self.pc_h_var.set(str(self.pc_h))
+    def _load_selected_into_form(self) -> None:
+        dev = self._selected_device()
+        self.dev_name_var.set(dev.name)
+        self.dev_enabled_var.set(dev.enabled)
 
-        # Try detecting tablet physical size via ADB if connected
-        try:
-            _, adb_path = find_scrcpy_and_adb()
-            res = run_adb(adb_path, ["shell", "wm", "size"])
-            m = re.search(r"(\d+)\s*x\s*(\d+)", res.stdout)
-            if m:
-                a, b = int(m.group(1)), int(m.group(2))
-                self.cfg.tablet_long_px = max(a, b)
-                self.cfg.tablet_short_px = min(a, b)
-                tw, th = self.cfg.tablet_dims()
-                self.tab_w_var.set(str(tw))
-                self.tab_h_var.set(str(th))
-        except Exception:
-            pass
+        self.android_frame.pack_forget()
+        self.lan_frame.pack_forget()
+        if dev.kind == "android":
+            self.adb_mode_var.set(dev.adb_mode)
+            self.wifi_ip_var.set(dev.wifi_ip)
+            self.android_frame.pack(fill=tk.X)
+        else:
+            self.lan_addr_var.set(dev.lan_address)
+            self.lan_pin_var.set(dev.lan_pin)
+            self.lan_frame.pack(fill=tk.X)
 
+    def _apply_device_fields(self) -> None:
+        dev = self._selected_device()
+        dev.name = self.dev_name_var.get().strip() or dev.name
+        dev.enabled = self.dev_enabled_var.get()
+        if dev.kind == "android":
+            dev.adb_mode = self.adb_mode_var.get()
+            dev.wifi_ip = self.wifi_ip_var.get().strip()
+        else:
+            dev.lan_address = self.lan_addr_var.get().strip()
+            dev.lan_pin = self.lan_pin_var.get().strip() or "1234"
         self._save_and_push_config()
-        self._redraw_canvas()
+        self._refresh_device_list()
 
-    def _on_settings_changed(self) -> None:
-        self.cfg.mode = self.mode_var.get()
-        self.cfg.wifi_ip = self.wifi_ip_var.get().strip()
-        self.cfg.orientation = self.orient_var.get()
+    def _on_global_changed(self) -> None:
         self.cfg.visible = not self.stealth_var.get()
-        self.cfg.auto_edge_switch = self.auto_edge_var.get()
-        self._update_side_label()
         self._save_and_push_config()
-        self._redraw_canvas()
-
-    def _center_tablet(self) -> None:
-        self.cfg.offset = 0.0
-        self._save_and_push_config()
-        self._redraw_canvas()
 
     def _save_and_push_config(self) -> None:
         self.cfg.save()
         if self.session and self.session.is_running():
             self.session.update_config(self.cfg)
 
-    def _set_status(self, text: str) -> None:
-        def _apply() -> None:
-            self.status_var.set(text)
-            if text == "Tablet Modu":
-                self.status_badge.configure(bg="#1f6feb", fg="#ffffff")
-            elif text == "PC Modu":
-                self.status_badge.configure(bg="#238636", fg="#ffffff")
-            else:
+    # ---------------- Actions & Thread-Safe UI Queue ----------------
+
+    def _poll_ui_queue(self) -> None:
+        updated = False
+        while True:
+            try:
+                kind, payload = self._ui_queue.get_nowait()
+            except queue.Empty:
+                break
+            updated = True
+            if kind == "status":
+                text = str(payload)
+                self.status_var.set(text)
+                if text.startswith("Aktif:"):
+                    self.status_badge.configure(bg="#1f6feb", fg="#ffffff")
+                elif text == "PC Modu":
+                    self.status_badge.configure(bg="#238636", fg="#ffffff")
+                else:
+                    self.status_badge.configure(bg="#2d333b", fg=FG_TEXT)
+            elif kind == "exit":
+                self.start_btn.configure(text="▶  KVM'i Başlat", bg=ACCENT_BTN, activebackground="#2ea043")
+                self.status_var.set("Durduruldu")
                 self.status_badge.configure(bg="#2d333b", fg=FG_TEXT)
+        if updated:
+            self.root.update_idletasks()
+        self.root.after(40, self._poll_ui_queue)
 
-        self.root.after(0, _apply)
+    def _set_status(self, text: str) -> None:
+        self._ui_queue.put(("status", text))
 
-    def _on_session_exit(self, _code: int) -> None:
-        def _apply() -> None:
-            self.start_btn.configure(text="▶  KVM'i Başlat", bg=ACCENT_BTN, activebackground="#2ea043")
-            self._set_status("Durduruldu")
-
-        self.root.after(0, _apply)
+    def _on_session_exit(self, code: int) -> None:
+        self._ui_queue.put(("exit", code))
 
     def _toggle_kvm(self) -> None:
         if self.session and self.session.is_running():
@@ -682,11 +403,8 @@ class KvmGuiApp:
             self._set_status("Durduruldu")
             return
 
-        self._on_settings_changed()
-        if self.cfg.mode == "wifi" and self.cfg.wifi_ip and ":" not in self.cfg.wifi_ip:
-            self.cfg.wifi_ip = f"{self.cfg.wifi_ip}:5555"
-            self.wifi_ip_var.set(self.cfg.wifi_ip)
-            self.cfg.save()
+        self._apply_device_fields()
+        self._on_global_changed()
 
         try:
             self.session = KvmSession(
@@ -698,6 +416,157 @@ class KvmGuiApp:
             self.start_btn.configure(text="■  Durdur", bg=STOP_BTN, activebackground="#f85149")
         except Exception as exc:
             messagebox.showerror("Başlatma Hatası", str(exc))
+
+    def _test_lan_connection(self) -> None:
+        self._apply_device_fields()
+        dev = self._selected_device()
+        if dev.kind != "lan":
+            return
+        try:
+            client = LanAgentClient(dev.lan_address, dev.lan_pin, timeout=3.0)
+            client.connect()
+            os_name = client.remote_os
+            client.close()
+            messagebox.showinfo("Bağlantı Başarılı", f"{dev.name} erişilebilir!\nSistem: {os_name}")
+        except Exception as exc:
+            messagebox.showerror("Bağlantı Hatası", str(exc))
+
+    def _open_android_discovery(self) -> None:
+        win = tk.Toplevel(self.root)
+        win.title("Ağdaki Android Cihazları (mDNS + Helper APK)")
+        win.configure(bg=BG_DARK)
+        win.geometry("520x320")
+        win.transient(self.root)
+
+        status_lbl = tk.Label(
+            win, text="Ağ taranıyor (ADB mDNS + UDP 24801)...",
+            bg=BG_DARK, fg="#58a6ff", font=("Segoe UI Semibold", 9), pady=8,
+        )
+        status_lbl.pack(fill=tk.X, padx=14)
+
+        lb = tk.Listbox(
+            win, bg=BG_INPUT, fg=FG_TEXT, selectbackground="#1f6feb",
+            selectforeground="#ffffff", highlightthickness=1,
+            highlightbackground="#30363d", relief=tk.FLAT, font=("Consolas", 9),
+        )
+        lb.pack(fill=tk.BOTH, expand=True, padx=14, pady=(0, 10))
+
+        found_items: list[DiscoveredAndroid] = []
+
+        def run_scan() -> None:
+            status_lbl.configure(text="Ağ taranıyor (ADB mDNS + UDP 24801)...", fg="#58a6ff")
+            lb.delete(0, tk.END)
+            found_items.clear()
+
+            def _worker() -> None:
+                try:
+                    _, adb_path = find_scrcpy_and_adb()
+                    items = discover_android_devices(adb_path, beacon_wait=1.6)
+                except Exception as exc:
+                    win.after(0, lambda: status_lbl.configure(text=f"Hata: {exc}", fg="#ff7b72"))
+                    return
+
+                def _render() -> None:
+                    found_items.clear()
+                    found_items.extend(items)
+                    lb.delete(0, tk.END)
+                    if not items:
+                        status_lbl.configure(
+                            text="Cihaz bulunamadı. Tablette Kablosuz Hata Ayıklama veya Helper APK açık mı?",
+                            fg="#f0b429",
+                        )
+                        return
+                    status_lbl.configure(text=f"{len(items)} cihaz bulundu.", fg="#7ee787")
+                    for it in items:
+                        parts = [it.name or it.ip, it.ip]
+                        if it.connect_port:
+                            parts.append(f"Bağlan:{it.connect_port}")
+                        if it.pair_port:
+                            parts.append(f"Eşleştir:{it.pair_port}")
+                        if it.via_helper and not it.connect_port and not it.pair_port:
+                            parts.append("Helper APK (Kablosuz Hata Ayıklama bekleniyor)")
+                        lb.insert(tk.END, "  " + "  |  ".join(parts))
+                    lb.selection_set(0)
+
+                win.after(0, _render)
+
+            threading.Thread(target=_worker, daemon=True).start()
+
+        def pick_selected() -> Optional[DiscoveredAndroid]:
+            sel = lb.curselection()
+            if not sel:
+                messagebox.showinfo("Bilgi", "Listeden bir cihaz seçin.", parent=win)
+                return None
+            return found_items[int(sel[0])]
+
+        def use_for_connect() -> None:
+            it = pick_selected()
+            if not it:
+                return
+            if not it.connect_port:
+                messagebox.showwarning(
+                    "Port Yok",
+                    "Bu cihazda Kablosuz Hata Ayıklama bağlantı portu henüz görünmüyor.\n"
+                    "Tablette 'Kablosuz hata ayıklama' seçeneğini açıp Yenile'ye basın.",
+                    parent=win,
+                )
+                return
+            self.adb_mode_var.set("wifi")
+            self.wifi_ip_var.set(it.connect_addr)
+            if it.name and self.dev_name_var.get().startswith("Android"):
+                self.dev_name_var.set(it.name)
+            self._apply_device_fields()
+            win.destroy()
+
+        def pair_selected() -> None:
+            it = pick_selected()
+            if not it:
+                return
+            if not it.pair_port:
+                messagebox.showwarning(
+                    "Eşleştirme Modu Kapalı",
+                    "Tablette 'Eşleştirme kodu ile cihaz eşleştir' ekranını açıp Yenile'ye basın.",
+                    parent=win,
+                )
+                return
+            code = simpledialog.askstring(
+                "6 Haneli Kod",
+                f"Hedef: {it.pair_addr}\nTabletteki 6 haneli eşleştirme kodunu girin:",
+                parent=win,
+            )
+            if not code:
+                return
+            try:
+                _, adb_path = find_scrcpy_and_adb()
+                res = run_adb(adb_path, ["pair", it.pair_addr, code.strip()])
+                out = (res.stdout + "\n" + res.stderr).strip()
+                if res.returncode == 0:
+                    messagebox.showinfo("Eşleştirildi", out or "Eşleştirme başarılı! Şimdi Yenile'ye basıp bağlanabilirsiniz.", parent=win)
+                    run_scan()
+                else:
+                    messagebox.showerror("Eşleştirme Hatası", out or "Başarısız.", parent=win)
+            except Exception as exc:
+                messagebox.showerror("Hata", str(exc), parent=win)
+
+        btns = tk.Frame(win, bg=BG_DARK, padx=14, pady=10)
+        btns.pack(fill=tk.X)
+
+        tk.Button(
+            btns, text="Yenile", bg="#30363d", fg=FG_TEXT, relief=tk.FLAT,
+            padx=12, pady=6, font=("Segoe UI", 9), command=run_scan,
+        ).pack(side=tk.LEFT)
+
+        tk.Button(
+            btns, text="Kod ile Eşleştir", bg="#2d2547", fg="#d2a8ff", relief=tk.FLAT,
+            padx=12, pady=6, font=("Segoe UI Semibold", 9), command=pair_selected,
+        ).pack(side=tk.LEFT, padx=(8, 0))
+
+        tk.Button(
+            btns, text="Seç ve Wi-Fi IP'ye Yaz", bg=ACCENT_BTN, fg="#ffffff", relief=tk.FLAT,
+            padx=14, pady=6, font=("Segoe UI Semibold", 9), command=use_for_connect,
+        ).pack(side=tk.RIGHT)
+
+        run_scan()
 
     def _pair_wifi_dialog(self) -> None:
         pair_addr = simpledialog.askstring(
@@ -733,11 +602,7 @@ class KvmGuiApp:
                 ["shell", "am", "start", "-a", "android.settings.HARD_KEYBOARD_SETTINGS"],
             )
             if res.returncode != 0:
-                messagebox.showwarning(
-                    "Uyarı",
-                    "Tablete ulaşılamadı. Önce USB veya Wi-Fi ADB ile bağlanın.\n\n"
-                    + (res.stderr or res.stdout),
-                )
+                messagebox.showwarning("Uyarı", "Tablete ulaşılamadı. Önce USB/Wi-Fi ADB ile bağlanın.")
         except Exception as exc:
             messagebox.showerror("Hata", str(exc))
 
