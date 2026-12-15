@@ -1,0 +1,22 @@
+# Python caches & build artifacts
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.venv/
+venv/
+
+# Local user settings & cached connection targets
+kvm_config.json
+.wifi_target.txt
+
+# Logs & temporary files
+*.log
+*.tmp
+
+# Editor & OS files
+.vscode/
+.idea/
+Thumbs.db
+desktop.ini
+.DS_Store
