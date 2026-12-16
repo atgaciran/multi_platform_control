@@ -29,6 +29,10 @@ Tek bir klavye ve fareyle **Windows PC**, **Android cihazlar** (`scrcpy` UHID) v
 #### 2. Android Cihaz Ekleme (Ortak Ağ)
 1. GitHub **Releases** sayfasından `mpc-helper.apk` dosyasını indirip Android cihaza kurun *(veya `.\android_helper\build_apk.ps1` ile kendiniz derleyin)*.
 2. Uygulamada **"1. Kablosuz Hata Ayıklamayı Aç"** butonuna dokunup Kablosuz Hata Ayıklamayı aktif edin.
+   - *(İsteğe bağlı — Tam Otomatik Açma):* Cihaz 1 kez USB ile bağlıyken PC'den şu komutu verirseniz, uygulama her açıldığında Kablosuz Hata Ayıklamayı kendiliğinden açar:
+     ```powershell
+     adb shell pm grant com.mpcontrol.helper android.permission.WRITE_SECURE_SETTINGS
+     ```
 3. Ana PC'deki arayüzde **Ağda Ara** butonuna basın:
    - İlk eşleştirmede cihazda *"Eşleştirme kodu ile cihaz eşleştir"* ekranını açın, PC'de **Kod ile Eşleştir** deyip sadece **6 haneli kodu** girin.
    - Ardından **Seç ve Wi-Fi IP'ye Yaz** deyip **▶ KVM'i Başlat** ile bağlanın.
@@ -76,6 +80,10 @@ A lightweight software KVM to control your **Windows PC**, **Android devices** (
 #### 2. Add an Android Device (Same Network)
 1. Download and install `mpc-helper.apk` from GitHub **Releases** *(or build locally with `.\android_helper\build_apk.ps1`)*.
 2. Open the app and enable **Wireless debugging** using the shortcut button.
+   - *(Optional — Auto-Enable):* Grant the one-time permission over USB so the app automatically turns on Wireless debugging whenever opened:
+     ```powershell
+     adb shell pm grant com.mpcontrol.helper android.permission.WRITE_SECURE_SETTINGS
+     ```
 3. In the Host GUI, click **Ağda Ara**:
    - On first pairing, open *"Pair device with pairing code"* on Android, click **Kod ile Eşleştir** on PC, and enter only the **6-digit code**.
    - Click **Seç ve Wi-Fi IP'ye Yaz**, then **▶ KVM'i Başlat**.
