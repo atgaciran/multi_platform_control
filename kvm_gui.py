@@ -35,8 +35,8 @@ class KvmGuiApp:
         self.root = root
         self.root.title("Multi-Platform Control")
         self.root.configure(bg=BG_DARK)
-        self.root.minsize(560, 420)
-        self.root.geometry("600x450")
+        self.root.minsize(640, 480)
+        self.root.geometry("660x500")
 
         self.cfg = KvmConfig.load()
         self.session: Optional[KvmSession] = None
@@ -70,9 +70,9 @@ class KvmGuiApp:
         style.configure("Dark.TCheckbutton", background=BG_CARD, foreground=FG_TEXT, font=("Segoe UI", 9))
         style.configure("Bg.TCheckbutton", background=BG_DARK, foreground=FG_MUTED, font=("Segoe UI", 9))
 
-        # Header
+        # Header (top)
         header = tk.Frame(self.root, bg=BG_DARK, padx=16, pady=12)
-        header.pack(fill=tk.X)
+        header.pack(side=tk.TOP, fill=tk.X)
 
         tk.Label(
             header,
@@ -94,55 +94,42 @@ class KvmGuiApp:
         )
         self.status_badge.pack(side=tk.RIGHT)
 
-        # Device List Card
-        list_card = tk.Frame(self.root, bg=BG_CARD, padx=14, pady=12)
-        list_card.pack(fill=tk.BOTH, expand=True, padx=16, pady=(0, 10))
+        # Footer Bar (packed FIRST at bottom so KVM Start button never shrinks/clips)
+        footer = tk.Frame(self.root, bg=BG_DARK, padx=16, pady=12)
+        footer.pack(side=tk.BOTTOM, fill=tk.X)
 
-        top_row = tk.Frame(list_card, bg=BG_CARD)
-        top_row.pack(fill=tk.X, pady=(0, 8))
+        self.start_btn = tk.Button(
+            footer,
+            text="▶  KVM'i Başlat",
+            bg=ACCENT_BTN,
+            fg="#ffffff",
+            activebackground="#2ea043",
+            activeforeground="#ffffff",
+            relief=tk.FLAT,
+            padx=20,
+            pady=8,
+            font=("Segoe UI Semibold", 10),
+            command=self._toggle_kvm,
+        )
+        self.start_btn.pack(side=tk.LEFT)
 
-        tk.Label(top_row, text="Cihazlar", bg=BG_CARD, fg=FG_TEXT, font=("Segoe UI Semibold", 10)).pack(side=tk.LEFT)
+        self.stealth_var = tk.BooleanVar(value=not self.cfg.visible)
+        ttk.Checkbutton(
+            footer, text="Gizli Pencere", variable=self.stealth_var,
+            style="Bg.TCheckbutton", command=self._on_global_changed,
+        ).pack(side=tk.LEFT, padx=(14, 0))
 
-        tk.Button(
-            top_row, text="Sil", bg="#30363d", fg="#ff7b72",
-            activebackground="#da3633", activeforeground="#ffffff",
-            relief=tk.FLAT, padx=10, pady=3, font=("Segoe UI", 9),
-            command=self._delete_selected_device,
+        tk.Label(
+            footer,
+            text="Sol Alt: Geçiş  •  Ctrl+Alt+Esc: Acil Çıkış",
+            bg=BG_DARK,
+            fg=FG_MUTED,
+            font=("Segoe UI", 9),
         ).pack(side=tk.RIGHT)
 
-        tk.Button(
-            top_row, text="+ Win/Linux (LAN)", bg="#2d2547", fg="#d2a8ff",
-            activebackground="#8957e5", activeforeground="#ffffff",
-            relief=tk.FLAT, padx=10, pady=3, font=("Segoe UI Semibold", 9),
-            command=lambda: self._add_device("lan"),
-        ).pack(side=tk.RIGHT, padx=(0, 6))
-
-        tk.Button(
-            top_row, text="+ Android", bg="#213a31", fg="#7ee787",
-            activebackground="#2ea043", activeforeground="#ffffff",
-            relief=tk.FLAT, padx=10, pady=3, font=("Segoe UI Semibold", 9),
-            command=lambda: self._add_device("android"),
-        ).pack(side=tk.RIGHT, padx=(0, 6))
-
-        self.dev_listbox = tk.Listbox(
-            list_card,
-            bg=BG_INPUT,
-            fg=FG_TEXT,
-            selectbackground="#1f6feb",
-            selectforeground="#ffffff",
-            highlightthickness=1,
-            highlightbackground="#30363d",
-            relief=tk.FLAT,
-            font=("Segoe UI", 10),
-            activestyle="none",
-            height=5,
-        )
-        self.dev_listbox.pack(fill=tk.BOTH, expand=True)
-        self.dev_listbox.bind("<<ListboxSelect>>", self._on_list_select)
-
-        # Selected Device Settings Card
+        # Selected Device Settings Card (packed at bottom above footer with stable height)
         edit_card = tk.Frame(self.root, bg=BG_CARD, padx=14, pady=12)
-        edit_card.pack(fill=tk.X, padx=16, pady=(0, 10))
+        edit_card.pack(side=tk.BOTTOM, fill=tk.X, padx=16, pady=(0, 6))
 
         row_name = tk.Frame(edit_card, bg=BG_CARD)
         row_name.pack(fill=tk.X, pady=(0, 8))
@@ -163,9 +150,10 @@ class KvmGuiApp:
             style="Dark.TCheckbutton", command=self._apply_device_fields,
         ).pack(side=tk.LEFT)
 
-        # Dynamic container for Android vs LAN settings
-        self.kind_container = tk.Frame(edit_card, bg=BG_CARD)
+        # Fixed-height container so switching Android <-> LAN never shifts layout
+        self.kind_container = tk.Frame(edit_card, bg=BG_CARD, height=68)
         self.kind_container.pack(fill=tk.X)
+        self.kind_container.pack_propagate(False)
 
         # --- Android settings ---
         self.android_frame = tk.Frame(self.kind_container, bg=BG_CARD)
@@ -211,7 +199,7 @@ class KvmGuiApp:
         # --- LAN (Windows / Linux) settings ---
         self.lan_frame = tk.Frame(self.kind_container, bg=BG_CARD)
         lrow = tk.Frame(self.lan_frame, bg=BG_CARD)
-        lrow.pack(fill=tk.X)
+        lrow.pack(fill=tk.X, pady=(10, 0))
 
         tk.Label(lrow, text="IP:Port:", bg=BG_CARD, fg=FG_MUTED, font=("Segoe UI", 9)).pack(side=tk.LEFT, padx=(0, 6))
         self.lan_addr_var = tk.StringVar()
@@ -237,38 +225,51 @@ class KvmGuiApp:
             command=self._test_lan_connection,
         ).pack(side=tk.LEFT)
 
-        # Footer Bar
-        footer = tk.Frame(self.root, bg=BG_DARK, padx=16, pady=10)
-        footer.pack(fill=tk.X)
+        # Device List Card (packed LAST with expand=True so only the list flexes)
+        list_card = tk.Frame(self.root, bg=BG_CARD, padx=14, pady=12)
+        list_card.pack(side=tk.TOP, fill=tk.BOTH, expand=True, padx=16, pady=(0, 10))
 
-        self.start_btn = tk.Button(
-            footer,
-            text="▶  KVM'i Başlat",
-            bg=ACCENT_BTN,
-            fg="#ffffff",
-            activebackground="#2ea043",
-            activeforeground="#ffffff",
-            relief=tk.FLAT,
-            padx=20,
-            pady=8,
-            font=("Segoe UI Semibold", 10),
-            command=self._toggle_kvm,
-        )
-        self.start_btn.pack(side=tk.LEFT)
+        top_row = tk.Frame(list_card, bg=BG_CARD)
+        top_row.pack(fill=tk.X, pady=(0, 8))
 
-        self.stealth_var = tk.BooleanVar(value=not self.cfg.visible)
-        ttk.Checkbutton(
-            footer, text="Gizli Pencere", variable=self.stealth_var,
-            style="Bg.TCheckbutton", command=self._on_global_changed,
-        ).pack(side=tk.LEFT, padx=(14, 0))
+        tk.Label(top_row, text="Cihazlar", bg=BG_CARD, fg=FG_TEXT, font=("Segoe UI Semibold", 10)).pack(side=tk.LEFT)
 
-        tk.Label(
-            footer,
-            text="Sol Alt: Geçiş  •  Ctrl+Alt+Esc: Acil Çıkış",
-            bg=BG_DARK,
-            fg=FG_MUTED,
-            font=("Segoe UI", 9),
+        tk.Button(
+            top_row, text="Sil", bg="#30363d", fg="#ff7b72",
+            activebackground="#da3633", activeforeground="#ffffff",
+            relief=tk.FLAT, padx=10, pady=3, font=("Segoe UI", 9),
+            command=self._delete_selected_device,
         ).pack(side=tk.RIGHT)
+
+        tk.Button(
+            top_row, text="+ Win/Linux (LAN)", bg="#2d2547", fg="#d2a8ff",
+            activebackground="#8957e5", activeforeground="#ffffff",
+            relief=tk.FLAT, padx=10, pady=3, font=("Segoe UI Semibold", 9),
+            command=lambda: self._add_device("lan"),
+        ).pack(side=tk.RIGHT, padx=(0, 6))
+
+        tk.Button(
+            top_row, text="+ Android", bg="#213a31", fg="#7ee787",
+            activebackground="#2ea043", activeforeground="#ffffff",
+            relief=tk.FLAT, padx=10, pady=3, font=("Segoe UI Semibold", 9),
+            command=lambda: self._add_device("android"),
+        ).pack(side=tk.RIGHT, padx=(0, 6))
+
+        self.dev_listbox = tk.Listbox(
+            list_card,
+            bg=BG_INPUT,
+            fg=FG_TEXT,
+            selectbackground="#1f6feb",
+            selectforeground="#ffffff",
+            highlightthickness=1,
+            highlightbackground="#30363d",
+            relief=tk.FLAT,
+            font=("Segoe UI", 10),
+            activestyle="none",
+            height=4,
+        )
+        self.dev_listbox.pack(fill=tk.BOTH, expand=True)
+        self.dev_listbox.bind("<<ListboxSelect>>", self._on_list_select)
 
     # ---------------- Device Management ----------------
 
