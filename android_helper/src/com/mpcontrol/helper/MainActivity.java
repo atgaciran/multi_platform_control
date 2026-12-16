@@ -1,7 +1,9 @@
 package com.mpcontrol.helper;
 
+import android.Manifest;
 import android.app.Activity;
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
@@ -31,6 +33,7 @@ public class MainActivity extends Activity {
     private Thread beaconThread;
     private TextView ipText;
     private TextView statusText;
+    private TextView adbStatusText;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -100,6 +103,11 @@ public class MainActivity extends Activity {
         statusText.setTextSize(13);
         card.addView(statusText);
 
+        adbStatusText = new TextView(this);
+        adbStatusText.setTextSize(12);
+        adbStatusText.setPadding(0, dp(6), 0, 0);
+        card.addView(adbStatusText);
+
         // Button 1: Open Wireless Debugging / Developer Options
         Button devBtn = makeButton("1. Kablosuz Hata Ayıklamayı Aç", accentBlue);
         devBtn.setOnClickListener(v -> openDeveloperSettings());
@@ -120,6 +128,7 @@ public class MainActivity extends Activity {
         Button refBtn = makeButton("Ağda Kendini Tekrar Duyur", accentGreen);
         refBtn.setOnClickListener(v -> {
             updateIpLabel();
+            tryAutoEnableWirelessDebugging();
             new Thread(this::sendSingleBeacon).start();
             Toast.makeText(this, "PC'ye yayın gönderildi", Toast.LENGTH_SHORT).show();
         });
@@ -145,7 +154,26 @@ public class MainActivity extends Activity {
     protected void onResume() {
         super.onResume();
         updateIpLabel();
+        tryAutoEnableWirelessDebugging();
         startBeacon();
+    }
+
+    private void tryAutoEnableWirelessDebugging() {
+        boolean hasPerm = checkSelfPermission(Manifest.permission.WRITE_SECURE_SETTINGS)
+                == PackageManager.PERMISSION_GRANTED;
+        if (!hasPerm) {
+            adbStatusText.setText("○ Otomatik Kablosuz Hata Ayıklama: İzin bekleniyor");
+            adbStatusText.setTextColor(Color.parseColor("#8b949e"));
+            return;
+        }
+        try {
+            Settings.Global.putInt(getContentResolver(), "adb_wifi_enabled", 1);
+            adbStatusText.setText("● Kablosuz Hata Ayıklama otomatik açıldı");
+            adbStatusText.setTextColor(Color.parseColor("#7ee787"));
+        } catch (Exception e) {
+            adbStatusText.setText("○ Kablosuz Hata Ayıklama otomatik açılamadı");
+            adbStatusText.setTextColor(Color.parseColor("#f0b429"));
+        }
     }
 
     @Override
