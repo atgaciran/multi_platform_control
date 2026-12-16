@@ -43,14 +43,16 @@ $alignedApk = Join-Path $buildDir "aligned.apk"
 if ($LASTEXITCODE -ne 0) { throw "zipalign failed" }
 
 Write-Host "[5/5] Signing APK..."
-$keystore = Join-Path $buildDir "debug.keystore"
-if (Test-Path $keystore) { Remove-Item $keystore -Force }
-$prevEap = $ErrorActionPreference
-$ErrorActionPreference = "Continue"
-& keytool -genkeypair -noprompt -keystore $keystore -storepass android -alias mpcdebug -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=MPC Helper,OU=Dev,O=MPC,L=TR,S=TR,C=TR" 2>&1 | Out-Null
-$ktCode = $LASTEXITCODE
-$ErrorActionPreference = $prevEap
-if ($ktCode -ne 0) { throw "keytool failed with exit code $ktCode" }
+$keystore = Join-Path $root "release.keystore"
+if (-not (Test-Path $keystore)) {
+    Write-Host "Creating persistent signing keystore: $keystore (ignored by .gitignore)"
+    $prevEap = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    & keytool -genkeypair -noprompt -keystore $keystore -storepass android -alias mpcdebug -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=MPC Helper,OU=Dev,O=MPC,L=TR,S=TR,C=TR" 2>&1 | Out-Null
+    $ktCode = $LASTEXITCODE
+    $ErrorActionPreference = $prevEap
+    if ($ktCode -ne 0) { throw "keytool failed with exit code $ktCode" }
+}
 $outApk = Join-Path $root "mpc-helper.apk"
 & $apksigner sign --ks $keystore --ks-pass pass:android --ks-key-alias mpcdebug --key-pass pass:android --out $outApk $alignedApk
 if ($LASTEXITCODE -ne 0) { throw "apksigner failed" }
